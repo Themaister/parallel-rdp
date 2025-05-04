@@ -748,7 +748,16 @@ void CommandProcessor::op_texture_rectangle(const uint32_t *words)
 	dtdy = sext<16>(dtdy);
 
 	if ((static_state.flags & (RASTERIZATION_COPY_BIT | RASTERIZATION_FILL_BIT)) != 0)
-		yl |= 3;
+	{
+		if (quirks.u.options.native_resolution_tex_rect)
+			yl |= 3;
+		else
+		{
+			yh &= ~3;
+			yl &= ~3;
+			yl += 4;
+		}
+	}
 
 	TriangleSetup setup = {};
 	AttributeSetup attr = {};
