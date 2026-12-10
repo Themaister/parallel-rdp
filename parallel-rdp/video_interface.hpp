@@ -161,6 +161,11 @@ private:
 	Vulkan::ImageHandle prev_scanout_image;
 	VkImageLayout prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	bool prev_image_is_external = false;
+	// The weave blend reads the previous frame at the scale stage's size. With
+	// downscaling the scanout is smaller, so keep the pre-downscale image for the blend.
+	Vulkan::ImageHandle prev_blend_image;
+	VkImageLayout prev_blend_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	bool prev_blend_is_external = false;
 
 	size_t rdram_offset = 0;
 	size_t rdram_size = 0;

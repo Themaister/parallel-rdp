@@ -803,17 +803,17 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	cmd.image_barrier(*scale_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 	                  0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-	if (prev_scanout_image)
+	if (prev_blend_image)
 	{
-		if (prev_image_is_external)
+		if (prev_blend_is_external)
 		{
-			cmd.acquire_image_barrier(*prev_scanout_image, prev_image_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			cmd.acquire_image_barrier(*prev_blend_image, prev_blend_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 			                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 		}
-		else if (prev_image_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+		else if (prev_blend_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 		{
-			VK_ASSERT(prev_image_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-			cmd.image_barrier(*prev_scanout_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			VK_ASSERT(prev_blend_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			cmd.image_barrier(*prev_blend_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 			                  VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, 0,
 			                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 		}
@@ -917,14 +917,14 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	// To deal with weave interlacing and other "persistence effects", we blend in previous frame's result.
 	// This is somewhat arbitrary, but seems to work well enough in practice.
 
-	if (prev_scanout_image && options.blend_previous_frame)
+	if (prev_blend_image && options.blend_previous_frame)
 	{
 		cmd.set_blend_enable(true);
 		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_DST_ALPHA);
 		// Don't overwrite alpha, it's already zero.
 		cmd.set_color_write_mask(0x7);
 		cmd.set_specialization_constant_mask(0);
-		cmd.set_texture(0, 0, prev_scanout_image->get_view());
+		cmd.set_texture(0, 0, prev_blend_image->get_view());
 #ifdef PARALLEL_RDP_SHADER_DIR
 		cmd.set_program("rdp://fullscreen.vert", "rdp://vi_blend_fields.frag", {
 				{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
@@ -937,7 +937,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 		{
 			if (regs.h_res > 0)
 			{
-				VkRect2D rect = {{ regs.h_start, 0 }, { uint32_t(regs.h_res), prev_scanout_image->get_height() }};
+				VkRect2D rect = {{ regs.h_start, 0 }, { uint32_t(regs.h_res), prev_blend_image->get_height() }};
 				shift_rect(rect, -int(crop_left), -int(crop_top));
 				if (rect.extent.width > 0 && rect.extent.height > 0)
 				{
@@ -973,10 +973,10 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 			}
 
 			// Bottom part.
-			if (regs.h_res > 0 && prev_scanout_image->get_height() > uint32_t(regs.v_start + regs.v_res))
+			if (regs.h_res > 0 && prev_blend_image->get_height() > uint32_t(regs.v_start + regs.v_res))
 			{
 				VkRect2D rect = {{ regs.h_start, regs.v_start + regs.v_res },
-				                 { uint32_t(regs.h_res), prev_scanout_image->get_height() - uint32_t(regs.v_start + regs.v_res) }};
+				                 { uint32_t(regs.h_res), prev_blend_image->get_height() - uint32_t(regs.v_start + regs.v_res) }};
 				shift_rect(rect, -int(crop_left), -int(crop_top));
 				if (rect.extent.width > 0 && rect.extent.height > 0)
 				{
@@ -1225,6 +1225,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	if (regs.vi_offset == 0)
 	{
 		prev_scanout_image.reset();
+		prev_blend_image.reset();
 		return scanout;
 	}
 
@@ -1255,11 +1256,15 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	{
 		frame_count++;
 		prev_scanout_image.reset();
+		prev_blend_image.reset();
 		return scanout;
 	}
 
 	if (is_blank)
+	{
 		prev_scanout_image.reset();
+		prev_blend_image.reset();
+	}
 
 	regs.status |= VI_CONTROL_TYPE_RGBA5551_BIT;
 	previous_frame_blank = is_blank;
@@ -1282,12 +1287,17 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 				cmd->image_barrier(*scanout, prev_image_layout, target_layout,
 				                   layout_to_stage(prev_image_layout), 0,
 				                   layout_to_stage(target_layout), layout_to_access(target_layout));
+				if (prev_blend_image.get() == scanout.get())
+					prev_blend_layout = target_layout;
 				prev_image_layout = target_layout;
 				device->submit(cmd);
 			}
 		}
 		else
+		{
 			prev_scanout_image.reset();
+			prev_blend_image.reset();
+		}
 
 		return scanout;
 	}
@@ -1351,6 +1361,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		divot_image = std::move(aa_image);
 
 	// Scale pass
+	Vulkan::ImageHandle pre_downscale_image;
 	bool is_final_pass = !downscale_steps || scaling_factor <= 1;
 	bool serrate = (regs.status & VI_CONTROL_SERRATE_BIT) != 0;
 
@@ -1369,6 +1380,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 		is_final_pass = !serrate || !options.upscale_deinterlacing;
 
+		pre_downscale_image = scale_image;
 		scale_image = downscale_stage(*cmd, *scale_image, scaling_factor, downscale_steps,
 									  options, is_final_pass);
 
@@ -1413,10 +1425,25 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	prev_scanout_image = scale_image;
 	prev_image_is_external = options.export_scanout;
 
+	if (pre_downscale_image)
+	{
+		// Left in TRANSFER_SRC_OPTIMAL by the downscale blit; scale_stage moves it to SHADER_READ_ONLY.
+		prev_blend_image = std::move(pre_downscale_image);
+		prev_blend_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		prev_blend_is_external = false;
+	}
+	else
+	{
+		prev_blend_image = scale_image;
+		prev_blend_layout = target_layout;
+		prev_blend_is_external = options.export_scanout;
+	}
+
 	if (options.persist_frame_on_invalid_input && options.export_scanout)
 	{
 		LOGE("persist_frame_on_invalid_input cannot be combined with export_scanout.\n");
 		prev_scanout_image.reset();
+		prev_blend_image.reset();
 	}
 
 	device->submit(cmd);
